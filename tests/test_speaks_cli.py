@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Generator
 from pathlib import Path
+from typing import Self
 
 import pytest
 
@@ -59,6 +61,55 @@ def test_live_text_uses_default_voice(monkeypatch: pytest.MonkeyPatch) -> None:
     gemini_live_audio.speak_only_main(["Hello"])
 
     assert received["voice_name"] == "Puck"
+
+
+def test_live_narrator_sends_hardened_instruction_and_tagged_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    recorded: dict[str, object] = {}
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self._sent: list[object] = []
+
+        async def send_realtime_input(self, *, text: str) -> None:
+            self._sent.append(text)
+
+        def receive(self) -> Generator[None]:
+            raise AssertionError("receive() should not be called")
+            yield
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            recorded["sent"] = self._sent
+
+    class FakeLive:
+        def connect(self, *, model: str, config: object) -> FakeSession:
+            recorded["model"] = model
+            recorded["config"] = config
+            return FakeSession()
+
+    class FakeAio:
+        live = FakeLive()
+
+    class FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            recorded["client_kwargs"] = kwargs
+            self.aio = FakeAio()
+
+    class FakeGenai:
+        Client = FakeClient
+
+    monkeypatch.setattr(gemini_live_audio, "API_KEY", "test-key")
+    monkeypatch.setattr(gemini_live_audio, "genai", FakeGenai)
+
+    asyncio.run(gemini_live_audio.live_audio_session(play_audio=False, save_audio=False, text_to_speak_as_is="Hello world"))
+
+    config = recorded["config"]
+    assert config.system_instruction == gemini_live_audio.NARRATOR_SYSTEM_INSTRUCTION  # type: ignore[attr-defined]
+    assert recorded["sent"] == ["<narrate>\nHello world\n</narrate>"]
 
 
 def test_wav_file_routes_contents_and_voice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
