@@ -7,6 +7,7 @@
     - Audio comes back as raw PCM (e.g. `audio/L16;codec=pcm;rate=24000`) and must be wrapped into WAV for easy playback.
     - Code: `experiments/gemini_3_text_then_25_tts.py` (pipeline + WAV writing) and `experiments/gemini_31_flash_lite_audio_out.py` (probe).
   - **✅ Working Solution 3 (Standard):** **Google Cloud Text-to-Speech API**. Code: `experiments/standard_tts.py`.
+  - **✅ Working Solution 4 (Local / Offline — Default CLI):** **Gradium Phonon 31M EN** (`ptts>=0.9.0`). Code: `experiments/local_tts.py`, now the default backend for `speaks`, `speakf`, `speakme`, and `speakl` (pass `--gemini` to opt into cloud Gemini Live / GenerateContent). Default voice `Easton`, native 24 kHz mono PCM16, zero API keys required (auto-downloads ~99 MB on first run, offline cached thereafter). Supports `--list-voices`, direct streaming playback on audio-capable hosts (e.g. macOS), and headless `--wav` export on Linux servers.
   - **❌ Still blocked / not supported:**
     - Requesting audio via `generation_config.response_mime_type="audio/wav"` (GenerateContent only allows text/json/xml/yaml/enum mime types).
     - **Gemini 3.x models** (text-only) cannot generate audio via GenerateContent.
@@ -14,7 +15,7 @@
   - **✅ Working Solution:** **Google Cloud Speech-to-Text V2** ("Chirp" models). Code: `experiments/chirp_speech_recognition.py` (Valid code, requires API enablement).
 - **Environment:**
   - Managed via `uv` using `pyproject.toml`.
-  - Dependencies: `google-genai`, `google-cloud-speech`, `google-cloud-texttospeech`.
+  - Dependencies: `google-genai`, `google-cloud-speech`, `google-cloud-texttospeech`, `ptts`.
 
 ## Goal / Request
 "Investigate two topics:

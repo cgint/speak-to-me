@@ -9,6 +9,7 @@ dependencies = [
     "dotenv>=0.9.9",
     "sounddevice",
     "numpy",
+    "ptts>=0.9.0",
 ]
 
 [dependency-groups]
@@ -19,9 +20,10 @@ dev = [
 ]
 
 [project.scripts]
-# Live (streaming) TTS
+# Direct TTS (`speaks`/`speakf`/`speakme`/`speakl` default to local Phonon; `speak` or `--gemini` uses Gemini Live)
 speak = "experiments.gemini_live_audio:main"
 speaks = "experiments.gemini_live_audio:speak_only_main"
+speakl = "experiments.local_tts:speak_local_main"
 speakf = "experiments.gemini_live_audio:speak_file_main"
 speakme = "experiments.gemini_live_audio:speak_file_speak_me"
 

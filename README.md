@@ -12,12 +12,14 @@ This repository contains a series of focused experiments investigating different
 *   **Gemini Live API:** Real-time, low-latency WebSocket interactions that allow for streaming audio back-and-forth. **Verified working** for generating native Gemini audio. See `experiments/gemini_live_audio.py`.
 *   **Standard Text-to-Speech:** Utilizing Google Cloud TTS (Standard/Neural2) as a high-quality, reliable fallback for speech generation. See `experiments/standard_tts.py`.
 *   **Multi-speaker emotional TTS:** Renders the documented tired/bored and excited/happy dialogue to WAV with distinct Gemini TTS voices. See `experiments/multispeaker_emotion_tts.py`.
+*   **Local Offline TTS (Gradium Phonon 31M EN):** Fully local, self-contained English speech synthesis via `ptts` (24 kHz mono PCM16) with zero API keys required. See `experiments/local_tts.py`.
 *   **Audio Capture:** Implementing logic to buffer and save raw audio streams (e.g., PCM from Live API) into standard formats like WAV for persistent storage.
 
 ## 🏗️ Technical Stack
 *   **Python 3.13** (managed by [uv](https://github.com/astral-sh/uv))
 *   **Google Gen AI SDK** (`google-genai`)
 *   **Google Cloud Client Libraries** (`google-cloud-speech`, `google-cloud-texttospeech`)
+*   **Gradium Phonon Local TTS** (`ptts>=0.9.0`)
 
 ## 🚦 Current Status
 We are currently in the active investigation phase:
@@ -25,6 +27,7 @@ We are currently in the active investigation phase:
 *   ✅ **Native Audio (Live):** The Gemini Live API (WebSockets) is working and successfully generates native audio responses from text prompts.
 *   ✅ **Reliable Speech:** Standard Google Cloud TTS is used for consistent audio generation.
 *   ✅ **Native Audio (GenerateContent / non-Live):** Gemini 2.5 TTS preview models can return audio via `generate_content` when using `response_modalities=["AUDIO"]`.
+*   ✅ **Local Offline Speech (Phonon 31M EN):** `speaks`, `speakf`, `speakme`, and `speakl` default to local 24 kHz English speech synthesis via `ptts` (`Easton`, zero API keys); pass `--gemini` to opt into cloud Gemini voices.
 *   ❌ **Still blocked:** requesting audio via `response_mime_type="audio/wav"` (GenerateContent only allows text/json/xml/yaml/enum mime types).
 
 ## 🚀 Getting Started
@@ -76,25 +79,39 @@ For convenience, this project defines several shortcuts in `pyproject.toml` to q
 
 ### Direct speech
 
-#### `speaks` (Speak text or a file)
-Speaks text or a text file with Live streaming playback by default. Use `--voice` to select a voice, `--wav` to write a WAV file, and `--list-voices` to inspect the supported voice catalog without an API request.
+#### `speaks` (Speak text or a file — local Phonon default)
+Speaks text or a text file using **local offline Gradium Phonon 31M EN (`ptts`) by default** (default voice `Easton`, zero API keys or `HF_TOKEN` required). Pass `--gemini` to opt into cloud Gemini Live / GenerateContent TTS (default voice `Puck`, requires `GEMINI_API_KEY`), `--voice` to select a voice, `--wav` to write a WAV file, and `--list-voices` to inspect voices.
 ```bash
-uv run speaks "Hello, I can speak this text immediately."
-uv run speaks --voice Fenrir "Hello with a selected voice."
-uv run speaks --wav out.wav --voice Kore path/to/my_text.txt
+# Local offline Phonon TTS (default, voice: Easton)
+uv run speaks "Hello, I can speak this text offline."
+uv run speaks --voice Maeve "Hello with a selected local voice."
+uv run speaks --wav out.wav path/to/my_text.txt
 uv run speaks --list-voices
+
+# Explicit cloud opt-in via Gemini Live / GenerateContent (voice: Puck)
+uv run speaks --gemini --voice Fenrir "Hello from Gemini Live."
+uv run speaks --gemini --wav out.wav --voice Kore path/to/my_text.txt
+uv run speaks --gemini --list-voices
 ```
 
-#### `speakf` (Speak File)
-Reads and speaks the contents of a text file (streaming playback).
+- **Explicit local alias (`speakl` / `--local`):** `uv run speakl ...` is an explicit alias for `uv run speaks --local ...` (cannot be combined with `--gemini`).
+- **First-run cache:** On first use, `ptts` automatically downloads the ~99 MB model weights (and any newly selected voice embeddings) into the local Hugging Face cache, then runs fully offline.
+- **Playback vs. headless servers:** Direct streaming playback (`speaks "text"`) works on audio-capable machines (e.g. macOS with PortAudio). On headless Linux servers without PortAudio, playback fails fast before model load with a hint to use `--wav OUT.wav`, while `--wav` never imports `sounddevice` and writes 24 kHz mono PCM16 WAVs cleanly.
+
+#### `speakf` (Speak File — local Phonon default)
+Reads an existing UTF-8 text file and speaks its contents locally by default (exits with code 2 if the file is missing or unreadable). Supports `-v/--voice`, `--wav`, `--local`, and `--gemini`.
 ```bash
 uv run speakf path/to/my_text.txt
+uv run speakf --wav out.wav -v Maeve path/to/my_text.txt
+uv run speakf --gemini path/to/my_text.txt
 ```
 
-#### `speakme` (Speak Default File)
-Speaks the contents of the `speak_me.txt` file located in the current directory.
+#### `speakme` (Speak Default File — local Phonon default)
+Reads and speaks `speak_me.txt` in the current directory locally by default (exits with code 2 if `speak_me.txt` is missing). Supports `-v/--voice`, `--wav`, `--local`, and `--gemini`.
 ```bash
 uv run speakme
+uv run speakme --wav out.wav
+uv run speakme --gemini
 ```
 
 ### GenerateContent (non-Live) -> WAV

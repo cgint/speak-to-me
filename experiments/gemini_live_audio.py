@@ -1,10 +1,9 @@
+import argparse
 import asyncio
 import os
 import wave
-import argparse
-import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from google import genai
 from google.genai import types
@@ -13,6 +12,11 @@ from experiments.gemini_3_text_then_25_tts import (
     DEFAULT_TTS_MODEL,
     _client_for_api_version,
     synthesize_tts_to_wav,
+)
+from experiments.local_tts import (
+    DEFAULT_LOCAL_VOICE,
+    PhononLocalTTS,
+    format_local_voice_catalog,
 )
 
 # Configuration
@@ -234,23 +238,83 @@ def main() -> None:
     )
 
 
+def _add_speech_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-v",
+        "--voice",
+        default=None,
+        help=f"Voice name (default: {DEFAULT_LOCAL_VOICE}; with --gemini: {DEFAULT_VOICE})",
+    )
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument(
+        "--local",
+        action="store_true",
+        help="Use local offline Phonon TTS (default; explicit alias, no GEMINI_API_KEY required)",
+    )
+    backend.add_argument(
+        "--gemini",
+        action="store_true",
+        help="Use cloud Gemini Live / GenerateContent TTS instead of local Phonon (requires GEMINI_API_KEY)",
+    )
+    parser.add_argument(
+        "--wav",
+        metavar="OUT.wav",
+        help="Write a WAV file instead of direct playback",
+    )
+
+
 def _speak_only_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Speak text or a text file using Gemini, with optional WAV output.",
+        description=(
+            "Speak text or a text file using local offline Phonon TTS by default "
+            f"(voice: {DEFAULT_LOCAL_VOICE}), or cloud Gemini with --gemini "
+            f"(voice: {DEFAULT_VOICE}), with optional WAV output."
+        ),
         epilog=(
-            "Use --list-voices to print the documented Gemini prebuilt voice catalogue.\n"
+            "By default, runs local offline Phonon TTS (no GEMINI_API_KEY required).\n"
+            "Pass --gemini to opt into cloud Gemini Live / GenerateContent TTS.\n"
+            "Use --list-voices to list local Phonon English voices, or --gemini --list-voices\n"
+            "to print the documented Gemini prebuilt voice catalogue.\n"
             "Source: https://ai.google.dev/gemini-api/docs/speech-generation#voice-options"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("input", nargs="*", help="Text to speak, or one existing text-file path")
-    parser.add_argument("-v", "--voice", default=DEFAULT_VOICE, help=f"Voice name (default: {DEFAULT_VOICE})")
-    parser.add_argument("--wav", metavar="OUT.wav", help="Write a WAV file instead of Live playback")
+    _add_speech_options(parser)
     parser.add_argument(
         "--list-voices",
         action="store_true",
-        help="Print the documented Gemini prebuilt voice catalogue as a table",
+        help=(
+            "Print available voices as a table (local Phonon English voices by default; "
+            "documented Gemini prebuilt voice catalogue with --gemini)"
+        ),
     )
+    return parser
+
+
+def _speak_file_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Read a UTF-8 text file and speak its contents using local offline Phonon TTS "
+            f"by default (voice: {DEFAULT_LOCAL_VOICE}), or cloud Gemini with --gemini."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("file", help="Path to an existing UTF-8 text file to speak")
+    _add_speech_options(parser)
+    return parser
+
+
+def _speak_me_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Read speak_me.txt in the current directory and speak its contents using local "
+            f"offline Phonon TTS by default (voice: {DEFAULT_LOCAL_VOICE}), or cloud Gemini "
+            "with --gemini."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_speech_options(parser)
     return parser
 
 
@@ -264,6 +328,15 @@ def _format_voice_catalog() -> str:
         for name, characteristic in VOICE_CATALOG
     ]
     return "\n".join([header, separator, *rows])
+
+
+def _read_required_file(path: Path, parser: argparse.ArgumentParser) -> str:
+    try:
+        if not path.is_file():
+            parser.error(f"file not found: '{path}'")
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        parser.error(f"failed to read file '{path}': {exc}")
 
 
 def _resolve_speaks_input(parts: Sequence[str], parser: argparse.ArgumentParser) -> str:
@@ -281,29 +354,43 @@ def _resolve_speaks_input(parts: Sequence[str], parser: argparse.ArgumentParser)
     return " ".join(parts)
 
 
-def speak_only_main(argv: Sequence[str] | None = None) -> None:
-    """Entry point for `speaks`: Live playback by default, or direct WAV output."""
-    parser = _speak_only_parser()
-    args = parser.parse_args(argv)
+def _validate_speech_args(
+    text: str,
+    wav: str | None,
+    parser: argparse.ArgumentParser,
+) -> str | None:
+    if not text.strip():
+        parser.error("text to speak must not be empty")
+    if wav is not None and not wav.strip():
+        parser.error("--wav path must not be empty")
+    return wav
 
-    if args.list_voices:
-        if args.input or args.wav:
-            parser.error("--list-voices cannot be combined with input or --wav")
-        print(_format_voice_catalog())
+
+def _dispatch_speech(
+    text: str,
+    *,
+    use_gemini: bool,
+    voice: str | None,
+    wav: str | None,
+) -> None:
+    if not use_gemini:
+        local_voice = voice if voice is not None else DEFAULT_LOCAL_VOICE
+        local_tts = PhononLocalTTS()
+        if wav is not None:
+            local_tts.synthesize_to_wav(text, wav, voice=local_voice)
+            return
+        local_tts.speak(text, voice=local_voice)
         return
 
-    if not args.input:
-        parser.error("provide text or a file path")
-
-    text = _resolve_speaks_input(args.input, parser)
-    if args.wav:
+    gemini_voice = voice if voice is not None else DEFAULT_VOICE
+    if wav is not None:
         api_version = os.environ.get("GEMINI_API_VERSION", "v1beta")
         synthesize_tts_to_wav(
             client=_client_for_api_version(api_version),
             tts_model=DEFAULT_TTS_MODEL,
-            voice=args.voice,
+            voice=gemini_voice,
             text_to_speak=text,
-            output_wav=args.wav,
+            output_wav=wav,
         )
         return
 
@@ -311,20 +398,51 @@ def speak_only_main(argv: Sequence[str] | None = None) -> None:
         live_audio_session(
             play_audio=True,
             save_audio=False,
-            voice_name=args.voice,
+            voice_name=gemini_voice,
             text_to_speak_as_is=text,
         )
     )
 
 
-def speak_file_main() -> None:
-    sys.argv = [sys.argv[0], "-s", "-f", *sys.argv[1:]]
-    main()
+def speak_only_main(argv: Sequence[str] | None = None) -> None:
+    """Entry point for `speaks`: local Phonon TTS by default, or cloud Gemini with `--gemini`."""
+    parser = _speak_only_parser()
+    args = parser.parse_args(argv)
+    use_gemini = bool(args.gemini)
+
+    if args.list_voices:
+        if args.input or args.wav is not None:
+            parser.error("--list-voices cannot be combined with input or --wav")
+        if use_gemini:
+            print(_format_voice_catalog())
+        else:
+            print(format_local_voice_catalog())
+        return
+
+    if not args.input:
+        parser.error("provide text or a file path")
+
+    text = _resolve_speaks_input(args.input, parser)
+    wav = _validate_speech_args(text, args.wav, parser)
+    _dispatch_speech(text, use_gemini=use_gemini, voice=args.voice, wav=wav)
 
 
-def speak_file_speak_me() -> None:
-    sys.argv = [sys.argv[0], "-s", "-f", "speak_me.txt", *sys.argv[1:]]
-    main()
+def speak_file_main(argv: Sequence[str] | None = None) -> None:
+    """Entry point for `speakf`: read a required file and speak it (local Phonon default)."""
+    parser = _speak_file_parser()
+    args = parser.parse_args(argv)
+    text = _read_required_file(Path(args.file), parser)
+    wav = _validate_speech_args(text, args.wav, parser)
+    _dispatch_speech(text, use_gemini=bool(args.gemini), voice=args.voice, wav=wav)
+
+
+def speak_file_speak_me(argv: Sequence[str] | None = None) -> None:
+    """Entry point for `speakme`: read `speak_me.txt` and speak it (local Phonon default)."""
+    parser = _speak_me_parser()
+    args = parser.parse_args(argv)
+    text = _read_required_file(Path("speak_me.txt"), parser)
+    wav = _validate_speech_args(text, args.wav, parser)
+    _dispatch_speech(text, use_gemini=bool(args.gemini), voice=args.voice, wav=wav)
 
 
 if __name__ == "__main__":
